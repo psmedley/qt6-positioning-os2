@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
 #include "qohosgeopositioninfosource.h"
-#include "qohosenums.h"
 #include "qohospositioncommon.h"
+#include "qohospositioningenums.h"
 #include <QtCore/private/qcore_ohos_p.h>
 #include <QtCore/private/qohoscommon_p.h>
 #include <QtCore/private/qohosjstools_p.h>
@@ -21,8 +21,8 @@ QT_BEGIN_NAMESPACE
 
 namespace {
 
-using UserActivityScenario = QtOhos::enums::ohos::geoLocationManager::UserActivityScenario;
-using LocationError = QtOhos::enums::ohos::geoLocationManager::LocationError;
+using UserActivityScenario = QtOhosPositioning::enums::ohos::geoLocationManager::UserActivityScenario;
+using LocationError = QtOhosPositioning::enums::ohos::geoLocationManager::LocationError;
 
 constexpr int coldStartMarginMs = 2 * 60 * 1000;
 constexpr int continuousUpdateTimerIntervalMs = 30 * 1000;
@@ -143,7 +143,10 @@ std::shared_ptr<void> registerLocationChangeUpdateHandler(
                             });
                     },
                     {
+                        .optEventSourceAliveCheckFunc = {},
                         .extraOnArg = std::make_optional<QNapi::ValueWrapper>(continuousLocationRequest),
+                        .extraOffArg = {},
+                        .optOnCallExceptionHandler = {},
                     }));
         });
 
@@ -185,7 +188,7 @@ std::shared_ptr<void> makeSinglePositionInfoUpdateProducer(
     });
 
     auto weakContext = QtOhos::makeWeakPtr(sharedContext);
-    auto positionInfoUpdateConsumerJsProxy =
+    auto sharedPositionInfoUpdateProxy = QtOhos::moveToSharedPtr(
         [weakContext, positioningMethods](std::optional<QGeoPositionInfo> optPositionInfo) {
             auto sharedContext = weakContext.lock();
             if (sharedContext) {
@@ -196,7 +199,7 @@ std::shared_ptr<void> makeSinglePositionInfoUpdateProducer(
                             sharedContext->positionInfoUpdateConsumer(optPositionInfo, positioningMethods);
                     });
             }
-        };
+        });
 
     QOhosJsThreadGateway::runAndWait(
         [&](QOhosJsState &jsState) {
@@ -212,14 +215,13 @@ std::shared_ptr<void> makeSinglePositionInfoUpdateProducer(
 
             getGeoLocationManagerObject(jsState)
             .evalToPromiseOrRejectOnThrow("getCurrentLocation(*)", {currentLocationRequest})
-            .withContext(std::move(positionInfoUpdateConsumerJsProxy))
-            .onThenWithContext([](const QOhosCallbackInfo &cbInfo, auto &positionInfoUpdateConsumerJsProxy) {
+            .onThen([sharedPositionInfoUpdateProxy](const QOhosCallbackInfo &cbInfo) {
                 auto location = cbInfo.getFirstArg<QNapi::Object>("getCurrentLocation");
-                positionInfoUpdateConsumerJsProxy(convertLocationObjectToPositionInfo(location));
+                (*sharedPositionInfoUpdateProxy)(convertLocationObjectToPositionInfo(location));
             })
-            .onCatchWithContext([](const QOhosCallbackInfo &cbInfo, auto &positionInfoUpdateConsumerJsProxy) {
+            .onCatch([sharedPositionInfoUpdateProxy](const QOhosCallbackInfo &cbInfo) {
                 QtOhos::logJsCallbackError(cbInfo, "getCurrentLocation() failed");
-                positionInfoUpdateConsumerJsProxy(std::nullopt);
+                (*sharedPositionInfoUpdateProxy)(std::nullopt);
             });
         });
 
